@@ -100,9 +100,11 @@ static void PLADumpIvars(id obj, const char *tag) {
                     if (val) PLALog("  iv %s = <%s>", iname, object_getClassName(val) ?: "?");
                     else PLALog("  iv %s = nil", iname);
                 } else if (itype && itype[0] == 'd') {
-                    PLALog("  iv %s = %.4f", iname, *(double *)((char *)obj + ivar_getOffset(ivs[i])));
+                    void *base = (__bridge void *)obj;
+                    PLALog("  iv %s = %.4f", iname, *(double *)((char *)base + ivar_getOffset(ivs[i])));
                 } else if (itype && itype[0] == 'f') {
-                    PLALog("  iv %s = %.4f", iname, *(float *)((char *)obj + ivar_getOffset(ivs[i])));
+                    void *base = (__bridge void *)obj;
+                    PLALog("  iv %s = %.4f", iname, *(float *)((char *)base + ivar_getOffset(ivs[i])));
                 } else {
                     PLALog("  iv %s : %s", iname, itype);
                 }
