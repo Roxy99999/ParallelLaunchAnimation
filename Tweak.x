@@ -75,7 +75,7 @@ static int gInterruptTotal = 0;
 
 // 动画早期缓存的 App 卡片快照（打断瞬间卡片可能已被清理）
 static UIView *gCachedCardSnap = nil;
-static CGRect gCachedCardFrame = {0, 0, 0, 0};
+static CGRect gCachedCardFrame = {{0, 0}, {0, 0}};
 static NSDate *gCachedCardDate = nil;
 
 static NSTimeInterval const kLaunchWindow = 1.8;   // 打断距真·图标启动多久内视为"启动被打断"
