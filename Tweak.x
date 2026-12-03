@@ -1,23 +1,27 @@
-// ParallelLaunchAnimation — 修正正式版 v1.1
+// ParallelLaunchAnimation — 正式版 v1.2
 //
-// 目标："点 A → 立刻回桌面 → 点 B"时，A 的启动动画不消失、继续放大到全屏。
+// 目标（按用户 v1.1 反馈修正方向）：
+//   点 A → 立刻上滑回桌面 → A 的界面【缩小回它自己的图标位置】并淡出，
+//   模拟安卓"打断启动动画时窗口缩回图标"的观感，而不是 v1.1 的放大到全屏。
 //
-// 依据 v0.3 / v0.4 实测日志修正 v1.0 的三处错误：
-//   1) 去重：同一次打断会回调多个 workspace transaction（uniqueID 相同），
-//      v1.0 没去重 → 2 次真启动触发 72 次续播。本版按 uniqueID 去重。
-//   2) 判定：v1.0 把任何 fluidInit 都当"启动"，重复点同一个也触发。
-//      本版只在打断 req 的 eventLabel=SBFluidSwitcherGesture（回桌面手势）
-//      且此前 1.8s 内出现过 IconLaunch（真·图标启动）时触发。
-//   3) 快照对象：v1.0 抓整屏快照放大（连桌面一起放大，观感怪）。
-//      本版只抓 SBReusableSnapshotItemContainer（App 界面卡片），
-//      从它 presentationLayer 的当前 frame 用系统弹簧曲线放大到全屏再淡出。
+// v1.1 已修好并保留的逻辑：
+//   1) 按 uniqueID 去重：同一次打断会回调多个 workspace transaction，只处理一次。
+//   2) 精确判定：只在 eventLabel=SBFluidSwitcherGesture（回桌面手势）
+//      且此前 kLaunchWindow 内出现过 IconLaunch（真·图标启动）时触发。
+//   3) 快照对象是 SBReusableSnapshotItemContainer（App 界面卡片），非整屏。
 //
-// 抓取时机双保险：动画创建后 80ms 先缓存一份卡片快照，打断瞬间再抓一次；
-// 当期抓得到用当期（最连贯），抓不到用缓存（保证有货），两者都无则放弃。
+// v1.2 关键改动：
+//   - 动画终点从 host.bounds（全屏）改为【启动源图标 frame】；
+//   - position/bounds 弹簧动画方向反转：卡片当前 → 图标位置/图标尺寸；
+//   - 图标位置三重保险：
+//       (a) 启动时从 request applicationContext 取 bundleID，匹配桌面 SBIconView；
+//       (b) 启动动画早期抓卡片 frame 的中心（≈图标中心，v0.3 日志已验证）；
+//       (c) 打断时按快照中心找最近的桌面图标。
+//       三者都失败则退回快照当前中心 + 默认图标尺寸（至少方向是缩小）。
 //
-// 安全原则：
+// 安全原则（不变）：
 //   - 所有 hook 先原样调用原实现、原样返回，不改系统行为、不阻止系统收尾；
-//   - 缓存/抓快照/动画全在主线程 + @try/@catch，叠加视图不拦触摸，最多 1 个并发；
+//   - 抓快照/动画全在主线程 + @try/@catch，叠加视图不拦触摸，最多 1 个并发；
 //   - /var/jb/var/mobile/.pla_disabled 存在则完全停用。
 
 #import <UIKit/UIKit.h>
@@ -30,13 +34,14 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <float.h>
 
 #pragma mark - 轻量日志
 
 static const char *kLogCandidates[] = {
-    "/var/jb/var/mobile/PLA_v11.log",
-    "/var/jb/var/mobile/Documents/PLA_v11.log",
-    "/var/jb/tmp/PLA_v11.log",
+    "/var/jb/var/mobile/PLA_v12.log",
+    "/var/jb/var/mobile/Documents/PLA_v12.log",
+    "/var/jb/tmp/PLA_v12.log",
 };
 static const char *gLogPath = NULL;
 
@@ -73,6 +78,10 @@ static int gGhostTotal = 0;
 static int gLaunchTotal = 0;
 static int gInterruptTotal = 0;
 
+// 启动源图标 frame（启动动画的起点，v1.2 的缩小终点）
+static CGRect gLaunchIconFrame = {{0, 0}, {0, 0}};
+static BOOL gHaveLaunchIconFrame = NO;
+
 // 动画早期缓存的 App 卡片快照（打断瞬间卡片可能已被清理）
 static UIView *gCachedCardSnap = nil;
 static CGRect gCachedCardFrame = {{0, 0}, {0, 0}};
@@ -80,7 +89,8 @@ static NSDate *gCachedCardDate = nil;
 
 static NSTimeInterval const kLaunchWindow = 1.8;   // 打断距真·图标启动多久内视为"启动被打断"
 static NSTimeInterval const kCacheValid = 1.8;     // 缓存快照有效期
-static NSTimeInterval const kGhostLifetime = 0.62; // 视觉续播存续时长
+static NSTimeInterval const kGhostLifetime = 0.9;  // 缩小续播存续时长（覆盖"点 B 的时刻"）
+static CGSize const kFallbackIconSize = {60, 60};  // 兜底图标尺寸
 
 #pragma mark - 反射 / 抓取工具
 
@@ -100,7 +110,6 @@ static UIView *PLAFindAppCard(UIView *v, CGRect *outFrame, int depth) {
         @try { pres = [v.layer presentationLayer]; } @catch (NSException *e) { pres = nil; }
         CGRect f = pres ? [pres frame] : v.frame;
         CGFloat op = pres ? pres.opacity : v.alpha;
-        // 排除屏幕外（x < -300）与已透明（alpha <= 0.4）的复用容器
         if (f.size.width > 40 && f.origin.x > -300 && op > 0.4) {
             *outFrame = f;
             return v;
@@ -128,15 +137,102 @@ static UIView *PLACaptureAppCard(CGRect *outFrame) {
     return nil;
 }
 
-#pragma mark - 视觉续播
+// 从 request 的 applicationContext 里取 bundleID（尝试多个常见 key）
+static NSString *PLABundleIDFromReq(id req) {
+    id ctx = PLAReqValue(req, @"_applicationContext");
+    NSArray *keys = @[@"bundleID", @"applicationBundleID", @"appBundleID", @"sceneID"];
+    for (NSString *k in keys) {
+        id v = PLAReqValue(ctx, k);
+        if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) {
+            return (NSString *)v;
+        }
+    }
+    return nil;
+}
 
-static void PLAPlayCardContinuation(UIView *snap, CGRect startFrame) {
+// 在桌面视图树里按 bundleID 找 SBIconView 的屏幕 frame
+static CGRect PLAFindIconFrameForBundleID(UIView *v, NSString *bid, UIWindow *key, int depth) {
+    if (!v || depth > 14) return CGRectMake(0, 0, 0, 0);
+    const char *cn = object_getClassName(v);
+    if (cn && strcmp(cn, "SBIconView") == 0) {
+        id icon = PLAReqValue(v, @"icon");
+        NSString *ib = PLAReqValue(icon, @"applicationBundleID");
+        if (ib && bid && [ib isEqualToString:bid]) {
+            CGRect f = CGRectZero;
+            @try { f = [v convertRect:v.bounds toView:key]; } @catch (NSException *e) { f = CGRectZero; }
+            if (f.size.width > 20 && f.size.width < 220) return f;
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        CGRect r = PLAFindIconFrameForBundleID(sub, bid, key, depth + 1);
+        if (r.size.width > 20) return r;
+    }
+    return CGRectMake(0, 0, 0, 0);
+}
+
+// 找离某点最近的桌面图标 frame（备用）
+static CGRect PLANearestIconFrame(UIView *v, CGPoint p, UIWindow *key, int depth, CGRect best, double *bestD) {
+    if (!v || depth > 14) return best;
+    const char *cn = object_getClassName(v);
+    if (cn && strcmp(cn, "SBIconView") == 0) {
+        CGRect f = CGRectZero;
+        @try { f = [v convertRect:v.bounds toView:key]; } @catch (NSException *e) { f = CGRectZero; }
+        if (f.size.width >= 40 && f.size.width <= 180) {
+            CGPoint c = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+            double dx = c.x - p.x, dy = c.y - p.y;
+            double d = dx * dx + dy * dy;
+            if (d < *bestD) { *bestD = d; best = f; }
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        best = PLANearestIconFrame(sub, p, key, depth + 1, best, bestD);
+    }
+    return best;
+}
+
+// 在所有 window 里按 bundleID 找图标 frame（图标在 SBHomeScreenWindow，未必是 keyWindow）
+static CGRect PLAFindIconAllWindows(NSString *bid) {
+    UIWindow *key = [UIApplication sharedApplication].keyWindow;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        CGRect f = PLAFindIconFrameForBundleID(w, bid, key ? key : w, 0);
+        if (f.size.width > 20) return f;
+    }
+    return CGRectMake(0, 0, 0, 0);
+}
+
+// 在所有 window 里找离某点最近的图标 frame
+static CGRect PLANearestIconAllWindows(CGPoint p) {
+    UIWindow *key = [UIApplication sharedApplication].keyWindow;
+    CGRect best = CGRectMake(0, 0, 0, 0);
+    double bestD = DBL_MAX;
+    for (UIWindow *w in [UIApplication sharedApplication].windows) {
+        best = PLANearestIconFrame(w, p, key ? key : w, 0, best, &bestD);
+    }
+    return best;
+}
+
+#pragma mark - 视觉续播（v1.2：缩小回图标）
+
+static void PLAPlayCardContinuation(UIView *snap, CGRect startFrame, CGRect iconFrame) {
     if (!gEnabled) return;
     if (gActiveGhosts >= 1) return;   // 最多 1 个并发，杜绝叠加
 
     UIWindow *host = [UIApplication sharedApplication].keyWindow;
     if (!host) return;
-    CGRect target = host.bounds;
+
+    // 目标 frame：优先用记录/匹配到的图标；否则退回快照中心 + 默认图标尺寸
+    CGRect target;
+    if (iconFrame.size.width > 20 && iconFrame.origin.x > -300) {
+        target = iconFrame;
+        PLALog("target icon f=(%.0f,%.0f,%.0f,%.0f)",
+               target.origin.x, target.origin.y, target.size.width, target.size.height);
+    } else {
+        target = CGRectMake(CGRectGetMidX(startFrame) - kFallbackIconSize.width / 2,
+                            CGRectGetMidY(startFrame) - kFallbackIconSize.height / 2,
+                            kFallbackIconSize.width, kFallbackIconSize.height);
+        PLALog("target fallback (center) f=(%.0f,%.0f,%.0f,%.0f)",
+               target.origin.x, target.origin.y, target.size.width, target.size.height);
+    }
 
     snap.frame = startFrame;
     snap.contentMode = UIViewContentModeScaleAspectFill;
@@ -154,39 +250,39 @@ static void PLAPlayCardContinuation(UIView *snap, CGRect startFrame) {
 
     gActiveGhosts++;
     gGhostTotal++;
-    PLALog("ghost #%d start f=(%.0f,%.0f,%.0f,%.0f) spring=%.1f/%.1f/%.2f",
+    PLALog("ghost #%d start from=(%.0f,%.0f,%.0f,%.0f) spring=%.1f/%.1f/%.2f",
            gGhostTotal, startFrame.origin.x, startFrame.origin.y, startFrame.size.width, startFrame.size.height,
            gSpringStiffness, gSpringDamping, gSpringMass);
 
     @try {
-        // 位置：弹簧从卡片中心到全屏中心
+        // 位置：弹簧从卡片中心 → 图标中心（缩小回图标）
         CASpringAnimation *pos = [CASpringAnimation animationWithKeyPath:@"position"];
         pos.mass = gSpringMass;
         pos.stiffness = gSpringStiffness;
         pos.damping = gSpringDamping;
-        pos.fromValue = [NSValue valueWithCGPoint:snap.center];
+        pos.fromValue = [NSValue valueWithCGPoint:CGPointMake(CGRectGetMidX(startFrame), CGRectGetMidY(startFrame))];
         pos.toValue = [NSValue valueWithCGPoint:CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target))];
-        pos.duration = MIN(pos.settlingDuration, 0.6);
+        pos.duration = MIN(pos.settlingDuration, 0.5);
         pos.removedOnCompletion = NO;
         pos.fillMode = kCAFillModeForwards;
 
-        // 尺寸：弹簧从卡片尺寸到全屏
+        // 尺寸：弹簧从卡片尺寸 → 图标尺寸（核心反转点）
         CASpringAnimation *bnds = [CASpringAnimation animationWithKeyPath:@"bounds"];
         bnds.mass = gSpringMass;
         bnds.stiffness = gSpringStiffness;
         bnds.damping = gSpringDamping;
         bnds.fromValue = [NSValue valueWithCGRect:CGRectMake(0, 0, startFrame.size.width, startFrame.size.height)];
         bnds.toValue = [NSValue valueWithCGRect:CGRectMake(0, 0, target.size.width, target.size.height)];
-        bnds.duration = MIN(bnds.settlingDuration, 0.6);
+        bnds.duration = MIN(bnds.settlingDuration, 0.5);
         bnds.removedOnCompletion = NO;
         bnds.fillMode = kCAFillModeForwards;
 
-        // 末尾淡出
+        // 末尾淡出，露出真实图标（延后到缩小基本完成后，确保点 B 时仍可见）
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @1.0;
         fade.toValue = @0.0;
-        fade.duration = 0.22;
-        fade.beginTime = CACurrentMediaTime() + 0.34;
+        fade.duration = 0.25;
+        fade.beginTime = CACurrentMediaTime() + 0.60;
         fade.removedOnCompletion = NO;
         fade.fillMode = kCAFillModeForwards;
 
@@ -205,7 +301,7 @@ static void PLAPlayCardContinuation(UIView *snap, CGRect startFrame) {
     });
 }
 
-#pragma mark - Hook: 动画创建（识别真·图标启动 + 读弹簧参数 + 缓存卡片）
+#pragma mark - Hook: 动画创建（识别真·图标启动 + 读弹簧参数 + 记录图标位置 + 缓存卡片）
 
 static IMP gOrigFluidInit = NULL;
 
@@ -228,9 +324,27 @@ static id pla_fluidInit(id self, SEL _cmd, id req, id settings, id block) {
         if ([label isEqualToString:@"SBUIApplicationIconLaunchEventLabel"]) {
             gLastIconLaunchDate = [NSDate date];
             gLaunchTotal++;
+            gHaveLaunchIconFrame = NO;
+
+            // (a) 立即用 bundleID 匹配桌面图标（此刻图标视图都在原位）
+            NSString *bid = PLABundleIDFromReq(req);
+            if (bid) {
+                CGRect iconF = PLAFindIconAllWindows(bid);
+                if (iconF.size.width > 20) {
+                    gLaunchIconFrame = iconF;
+                    gHaveLaunchIconFrame = YES;
+                    PLALog("icon #%d bundle=%@ iconFrame f=(%.0f,%.0f,%.0f,%.0f)",
+                           gLaunchTotal, bid, iconF.origin.x, iconF.origin.y, iconF.size.width, iconF.size.height);
+                } else {
+                    PLALog("icon #%d bundle=%@ no matching SBIconView", gLaunchTotal, bid);
+                }
+            } else {
+                PLALog("icon #%d bundle=(nil)", gLaunchTotal);
+            }
             PLALog("icon launch #%d spring=%.1f/%.1f/%.2f",
                    gLaunchTotal, gSpringStiffness, gSpringDamping, gSpringMass);
-            // 80ms 后动画卡片已布局，缓存一份快照备用
+
+            // (b) 80ms 后动画卡片已布局，缓存快照；若 (a) 失败则用卡片中心当图标中心
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 if (!gEnabled) return;
@@ -244,6 +358,17 @@ static id pla_fluidInit(id self, SEL _cmd, id req, id settings, id block) {
                         PLALog("cache card f=(%.0f,%.0f,%.0f,%.0f)",
                                f.origin.x, f.origin.y, f.size.width, f.size.height);
                     }
+                    if (!gHaveLaunchIconFrame && f.size.width > 20) {
+                        // 卡片中心 ≈ 图标中心（v0.3 日志验证），尺寸用默认图标尺寸
+                        CGPoint c = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
+                        gLaunchIconFrame = CGRectMake(c.x - kFallbackIconSize.width / 2,
+                                                      c.y - kFallbackIconSize.height / 2,
+                                                      kFallbackIconSize.width, kFallbackIconSize.height);
+                        gHaveLaunchIconFrame = YES;
+                        PLALog("icon #%d from card center f=(%.0f,%.0f,%.0f,%.0f)",
+                               gLaunchTotal, gLaunchIconFrame.origin.x, gLaunchIconFrame.origin.y,
+                               gLaunchIconFrame.size.width, gLaunchIconFrame.size.height);
+                    }
                 } @catch (NSException *e) {
                     PLALog("cache exception: %s", [[e reason] UTF8String]);
                 }
@@ -256,7 +381,7 @@ static id pla_fluidInit(id self, SEL _cmd, id req, id settings, id block) {
     return result;
 }
 
-#pragma mark - Hook: 打断（orig 之前抓卡片，orig 之后叠加续播）
+#pragma mark - Hook: 打断（orig 之前抓卡片，orig 之后叠加缩小续播）
 
 static IMP gOrigWillInterrupt = NULL;
 
@@ -264,6 +389,7 @@ static void pla_willInterrupt(id self, SEL _cmd, id req) {
     BOOL shouldPlay = NO;
     UIView *snap = nil;
     CGRect startFrame = CGRectZero;
+    CGRect iconFrame = gLaunchIconFrame;   // 用启动时记录的图标位置
 
     @try {
         NSString *label = (NSString *)PLAReqValue(req, @"_eventLabel");
@@ -285,8 +411,8 @@ static void pla_willInterrupt(id self, SEL _cmd, id req) {
 
         gInterruptTotal++;
         if (gInterruptTotal <= 12) {
-            PLALog("interrupt #%d self=%s label=%@ uid=%@ since=%.2f dup=%d play=%d",
-                   gInterruptTotal, object_getClassName(self), label, uid, since, duplicate, shouldPlay);
+            PLALog("interrupt #%d self=%s label=%@ uid=%@ since=%.2f dup=%d play=%d iconHave=%d",
+                   gInterruptTotal, object_getClassName(self), label, uid, since, duplicate, shouldPlay, gHaveLaunchIconFrame);
         }
 
         // 在 orig 之前抓 App 卡片快照 —— 此刻系统还没清理动画容器
@@ -298,7 +424,6 @@ static void pla_willInterrupt(id self, SEL _cmd, id req) {
                 startFrame = f;
                 PLALog("card live f=(%.0f,%.0f,%.0f,%.0f)", f.origin.x, f.origin.y, f.size.width, f.size.height);
             } else {
-                // 当期没抓到 → 用 80ms 前缓存的快照（且仍在有效期内）
                 NSTimeInterval cacheAge = gCachedCardDate
                     ? [[NSDate date] timeIntervalSinceDate:gCachedCardDate] : 999;
                 if (gCachedCardSnap && cacheAge >= 0 && cacheAge < kCacheValid) {
@@ -306,8 +431,18 @@ static void pla_willInterrupt(id self, SEL _cmd, id req) {
                     startFrame = gCachedCardFrame;
                     PLALog("card cached age=%.2f f=(%.0f,%.0f,%.0f,%.0f)",
                            cacheAge, startFrame.origin.x, startFrame.origin.y, startFrame.size.width, startFrame.size.height);
-                    gCachedCardSnap = nil;   // 用掉，避免重复
+                    gCachedCardSnap = nil;
                     gCachedCardDate = nil;
+                }
+            }
+            // (c) 若启动时没记录到图标位置，打断时用快照中心找最近桌面图标
+            if (snap && !gHaveLaunchIconFrame) {
+                CGPoint c = CGPointMake(CGRectGetMidX(startFrame), CGRectGetMidY(startFrame));
+                CGRect nearest = PLANearestIconAllWindows(c);
+                if (nearest.size.width > 20) {
+                    iconFrame = nearest;
+                    PLALog("icon from nearest f=(%.0f,%.0f,%.0f,%.0f)",
+                           nearest.origin.x, nearest.origin.y, nearest.size.width, nearest.size.height);
                 }
             }
             if (!snap) {
@@ -326,8 +461,11 @@ static void pla_willInterrupt(id self, SEL _cmd, id req) {
     }
 
     if (shouldPlay && snap) {
+        UIView *s = snap;
+        CGRect sf = startFrame;
+        CGRect ic = iconFrame;
         dispatch_async(dispatch_get_main_queue(), ^{
-            PLAPlayCardContinuation(snap, startFrame);
+            PLAPlayCardContinuation(s, sf, ic);
         });
     }
 }
@@ -377,7 +515,7 @@ __attribute__((constructor)) static void PLAInit(void) {
         gHandledUIDs = [NSMutableSet set];
 
         gEnabled = ![[NSFileManager defaultManager] fileExistsAtPath:@"/var/jb/var/mobile/.pla_disabled"];
-        PLALog("=== PLA v1.1 loaded enabled=%d ===", gEnabled);
+        PLALog("=== PLA v1.2 loaded enabled=%d ===", gEnabled);
 
         PLAInstallFluidInit();
         PLAInstallVoid1("SBWorkspaceTransaction", "_willInterruptForTransitionRequest:",
