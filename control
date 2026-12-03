@@ -1,9 +1,9 @@
 Package: com.roxy.parallellaunchanimation
 Name: 并行动画
-Version: 2.2
+Version: 3.0
 Architecture: iphoneos-arm64
 Maintainer: Roxy99999
 Author: Roxy99999
-Description: 精准阻止"打开第二个 App 时第一个 App 动画被截断"：点第二个 App 时让前一个动画强行放完，仅再次上滑时截断，营造小米/iQOO/vivo 式并行动画效果
+Description: 并行动画：点第二个 App 时把前一个 App 正在播放的系统原生动画卡片托管到独立窗口继续放完，不再被截断，仅再次上滑时截断。含设置开关页。
 Depends: mobilesubstrate
 Section: Tweaks
