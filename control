@@ -1,9 +1,9 @@
 Package: com.roxy.parallellaunchanimation
 Name: 并行动画
-Version: 3.1
+Version: 4.0
 Architecture: iphoneos-arm64
 Maintainer: Roxy99999
 Author: Roxy99999
-Description: 并行动画修复版：点第二个 App 时保护前一个 App 的原生动画卡片继续播完，仅再次上滑时截断。修复 v3.0 摘走系统视图导致的崩溃。含设置开关，可随时关闭。
+Description: 并行动画-只读探测版：不改动任何系统行为，仅记录动画控制器内部 animator 与图层动画状态，用于定位动画被截断的真正原因。可随时开关。
 Depends: mobilesubstrate
 Section: Tweaks
