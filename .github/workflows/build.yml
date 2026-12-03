@@ -1,0 +1,41 @@
+name: Build ParallelLaunchAnimation
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: brew install dpkg ldid
+
+      - name: Install Theos (SDK included as submodule)
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Compile tweak
+        run: |
+          set -o pipefail
+          echo "::notice::[SDK] xcode_ios=$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null)"
+          make clean || true
+          if ! make THEOS_PACKAGE_SCHEME=rootless 2>&1 | tee compile.log; then
+            grep -iE "error:|undefined|symbol|ld:|clang:|referenced from|note:|isysroot" compile.log | head -40 | while IFS= read -r line; do echo "::error::[ERR] $line"; done
+            exit 1
+          fi
+
+      - name: Assemble deb manually
+        run: bash assemble.sh
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: ParallelLaunchAnimation-rootless
+          path: ParallelLaunchAnimation.deb
+          if-no-files-found: error
