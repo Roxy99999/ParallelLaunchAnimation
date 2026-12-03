@@ -1,9 +1,9 @@
 Package: com.roxy.parallellaunchanimation
 Name: 并行动画
-Version: 1.3
+Version: 2.0
 Architecture: iphoneos-arm64
 Maintainer: Roxy99999
 Author: Roxy99999
-Description: 点开 App 后快速回桌面再点第二个，前一个 App 界面缩小回自身图标并持续播放，营造小米/iQOO/vivo 式并行动画效果
+Description: 让系统原生启动/返回动画自行放完，点第二个 App 不打断前一个动画，仅再次上滑时截断，营造小米/iQOO/vivo 式并行动画效果
 Depends: mobilesubstrate
 Section: Tweaks
