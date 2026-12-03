@@ -1,9 +1,9 @@
 Package: com.roxy.parallellaunchanimation
 Name: 并行动画
-Version: 4.1
+Version: 5.0
 Architecture: iphoneos-arm64
 Maintainer: Roxy99999
 Author: Roxy99999
-Description: 并行动画-只读探测版：定位 MatchMoveToIconViewAnimation 被移除的时机与动画控制器内部状态，不改动任何系统行为。可随时开关。
+Description: 并行动画精准版：点第二个 App 时延迟系统对原生 MatchMove 缩回图标动画的移除，让前一个动画播完；再次上滑立即截断。基于 v4.1 日志锁定的真实截断点，可随时开关。
 Depends: mobilesubstrate
 Section: Tweaks
