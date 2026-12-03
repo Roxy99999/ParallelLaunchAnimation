@@ -12,10 +12,28 @@
 #include <stdlib.h>
 #include <time.h>
 
-static const char * const kLogPath = "/var/mobile/Documents/PLA_debug.log";
+static const char * const kLogCandidates[] = {
+    "/var/jb/var/mobile/Documents/PLA_debug.log",
+    "/var/jb/var/mobile/PLA_debug.log",
+    "/var/mobile/Documents/PLA_debug.log",
+    "/var/jb/tmp/PLA_debug.log",
+};
+static const char *gLogPath = NULL;
+
+static const char *PLAPickLogPath(void) {
+    for (unsigned i = 0; i < sizeof(kLogCandidates) / sizeof(kLogCandidates[0]); i++) {
+        FILE *f = fopen(kLogCandidates[i], "a");
+        if (f) {
+            fclose(f);
+            return kLogCandidates[i];
+        }
+    }
+    return NULL;
+}
 
 static void PLALog(const char *fmt, ...) {
-    FILE *f = fopen(kLogPath, "a");
+    const char *path = gLogPath ? gLogPath : kLogCandidates[0];
+    FILE *f = fopen(path, "a");
     if (!f) return;
     time_t now = time(NULL);
     struct tm tmv;
@@ -43,21 +61,29 @@ static void PLAHud(NSString *text) {
         CGFloat width = [UIScreen mainScreen].bounds.size.width - 16;
         if (!gHud || gHud.superview != w) {
             if (gHud) [gHud removeFromSuperview];
-            gHud = [[UIView alloc] initWithFrame:CGRectMake(8, 50, width, 26)];
+            gHud = [[UIView alloc] initWithFrame:CGRectMake(8, 50, width, 38)];
             gHud.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
             gHud.layer.cornerRadius = 6;
             gHud.clipsToBounds = YES;
             gHud.userInteractionEnabled = NO;
-            UILabel *l = [[UILabel alloc] initWithFrame:CGRectInset(gHud.bounds, 6, 2)];
+            UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(6, 2, width - 12, 15)];
             l.tag = 7;
             l.font = [UIFont systemFontOfSize:11];
             l.textColor = [UIColor yellowColor];
             l.adjustsFontSizeToFitWidth = YES;
             [gHud addSubview:l];
+            UILabel *lp = [[UILabel alloc] initWithFrame:CGRectMake(6, 20, width - 12, 14)];
+            lp.tag = 8;
+            lp.font = [UIFont systemFontOfSize:9];
+            lp.textColor = [UIColor whiteColor];
+            lp.adjustsFontSizeToFitWidth = YES;
+            lp.text = [NSString stringWithFormat:@"log: %s", gLogPath ? gLogPath : "none"];
+            [gHud addSubview:lp];
             [w addSubview:gHud];
         }
-        gHud.frame = CGRectMake(8, 50, width, 26);
+        gHud.frame = CGRectMake(8, 50, width, 38);
         ((UILabel *)[gHud viewWithTag:7]).text = text;
+        ((UILabel *)[gHud viewWithTag:8]).text = [NSString stringWithFormat:@"log: %s", gLogPath ? gLogPath : "none"];
         [w bringSubviewToFront:gHud];
         int token = ++gHudToken;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)),
@@ -197,7 +223,9 @@ static PLATarget *PLAFind(const char *cls, const char *sel) {
 
 __attribute__((constructor)) static void PLAInit(void) {
     @autoreleasepool {
+        gLogPath = PLAPickLogPath();
         PLALog("=== PLA verification build loaded ===");
+        PLALog("log path: %s", gLogPath ? gLogPath : "NONE (no writable candidate)");
         PLALog("iOS %s", [[[UIDevice currentDevice] systemVersion] UTF8String]);
 
         Class uiC  = objc_getClass("SBUIAnimationController");
