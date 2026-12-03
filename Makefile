@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = ParallelLaunchAnimation
 ParallelLaunchAnimation_FILES = Tweak.x
-ParallelLaunchAnimation_CFLAGS = -fobjc-arc
+ParallelLaunchAnimation_CFLAGS = -fobjc-arc -Wno-deprecated-declarations
 ParallelLaunchAnimation_LDFLAGS += -Wl,-rpath,/var/jb/usr/lib -Wl,-rpath,/var/jb/Library/Frameworks
 
 include $(THEOS_MAKE_PATH)/tweak.mk
