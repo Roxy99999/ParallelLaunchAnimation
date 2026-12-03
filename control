@@ -1,9 +1,9 @@
 Package: com.roxy.parallellaunchanimation
-Name: 并行动画针对性探测版
-Version: 0.3
+Name: 并行动画
+Version: 1.0
 Architecture: iphoneos-arm64
 Maintainer: Roxy99999
 Author: Roxy99999
-Description: 探测动画时长参数、早期视图结构与快照能力（纯观察版，不改变系统行为）
+Description: App 启动动画被打断时用快照续播制造视觉延续，营造小米/iQOO/vivo 式并行动画效果
 Depends: mobilesubstrate
 Section: Tweaks
