@@ -137,6 +137,8 @@ typedef struct {
     BOOL ok;
 } PLATarget;
 
+static PLATarget *PLAFind(const char *cls, const char *sel);
+
 #define PLA_HOOK0(FN, CLS, SELNAME) \
 static void FN(id self, SEL _cmd) { \
     PLATarget *t = PLAFind(CLS, SELNAME); \
@@ -249,6 +251,17 @@ __attribute__((constructor)) static void PLAInit(void) {
                 continue;
             }
             free(ret);
+
+            // 单参数 hook 只接受对象参数，避免把 scalar/struct 当 id 读日志导致崩溃。
+            if (t->nargs == 3) {
+                char *argType = method_copyArgumentType(m, 2);
+                if (!argType || argType[0] != '@') {
+                    PLALog("SKIP arg type: %s %s (%s)", t->cls, t->sel, argType ? argType : "?");
+                    if (argType) free(argType);
+                    continue;
+                }
+                free(argType);
+            }
 
             IMP old = method_setImplementation(m, t->replacement);
             if (!old) {
