@@ -1,4 +1,4 @@
-// ParallelLaunchAnimation — 正式版 v1.2
+// ParallelLaunchAnimation — 正式版 v1.3
 //
 // 目标（按用户 v1.1 反馈修正方向）：
 //   点 A → 立刻上滑回桌面 → A 的界面【缩小回它自己的图标位置】并淡出，
@@ -39,9 +39,9 @@
 #pragma mark - 轻量日志
 
 static const char *kLogCandidates[] = {
-    "/var/jb/var/mobile/PLA_v12.log",
-    "/var/jb/var/mobile/Documents/PLA_v12.log",
-    "/var/jb/tmp/PLA_v12.log",
+    "/var/jb/var/mobile/PLA_v13.log",
+    "/var/jb/var/mobile/Documents/PLA_v13.log",
+    "/var/jb/tmp/PLA_v13.log",
 };
 static const char *gLogPath = NULL;
 
@@ -237,6 +237,11 @@ static void PLAPlayCardContinuation(UIView *snap, CGRect startFrame, CGRect icon
     snap.frame = startFrame;
     snap.contentMode = UIViewContentModeScaleAspectFill;
     snap.clipsToBounds = YES;
+    // 圆角卡片（对齐视频里 App 窗口的圆角矩形样式）
+    snap.layer.masksToBounds = YES;
+    CGFloat startRadius = MIN(startFrame.size.width, startFrame.size.height) * 0.12;
+    CGFloat endRadius = MIN(target.size.width, target.size.height) * 0.12;
+    snap.layer.cornerRadius = startRadius;
     snap.userInteractionEnabled = NO;
     snap.alpha = 1.0;
 
@@ -277,6 +282,14 @@ static void PLAPlayCardContinuation(UIView *snap, CGRect startFrame, CGRect icon
         bnds.removedOnCompletion = NO;
         bnds.fillMode = kCAFillModeForwards;
 
+        // 圆角随尺寸一起收缩，保持圆角比例恒定
+        CABasicAnimation *radius = [CABasicAnimation animationWithKeyPath:@"cornerRadius"];
+        radius.fromValue = @(startRadius);
+        radius.toValue = @(endRadius);
+        radius.duration = 0.5;
+        radius.removedOnCompletion = NO;
+        radius.fillMode = kCAFillModeForwards;
+
         // 末尾淡出，露出真实图标（延后到缩小基本完成后，确保点 B 时仍可见）
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @1.0;
@@ -288,6 +301,7 @@ static void PLAPlayCardContinuation(UIView *snap, CGRect startFrame, CGRect icon
 
         [snap.layer addAnimation:pos forKey:@"pla_pos"];
         [snap.layer addAnimation:bnds forKey:@"pla_bounds"];
+        [snap.layer addAnimation:radius forKey:@"pla_radius"];
         [snap.layer addAnimation:fade forKey:@"pla_fade"];
     } @catch (NSException *e) {
         PLALog("animation exception: %s", [[e reason] UTF8String]);
@@ -515,7 +529,7 @@ __attribute__((constructor)) static void PLAInit(void) {
         gHandledUIDs = [NSMutableSet set];
 
         gEnabled = ![[NSFileManager defaultManager] fileExistsAtPath:@"/var/jb/var/mobile/.pla_disabled"];
-        PLALog("=== PLA v1.2 loaded enabled=%d ===", gEnabled);
+        PLALog("=== PLA v1.3 loaded enabled=%d ===", gEnabled);
 
         PLAInstallFluidInit();
         PLAInstallVoid1("SBWorkspaceTransaction", "_willInterruptForTransitionRequest:",
